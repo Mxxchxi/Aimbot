@@ -86,7 +86,7 @@ jobs:
       - name: Apply V0.1.6 desktop auto updater
         shell: pwsh
         run: |
-          $tag = "v0.1.7-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          $tag = "v0.1.8-build.${{ github.run_id }}.${{ github.run_attempt }}"
           python tools/upgrade_v016.py source/FiveM-Tire-Detection-Pro $tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Apply V0.1.7 bounded image analysis
@@ -101,6 +101,8 @@ jobs:
           python -m pip install -r requirements-dev.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python ../../tools/upgrade_v018.py .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -125,7 +127,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Executable self-test failed: $($p.ExitCode)" }
           $report = Get-Content smoke/logs/exe-self-test.txt -Raw
           Write-Output $report
-          if ($report -notmatch '31 valid, 0 invalid') { throw "Template verification failed" }
+          if ($report -notmatch '34 valid, 0 invalid') { throw "Template verification failed" }
           Copy-Item smoke/logs/exe-self-test.txt dist/EXE-SELF-TEST.txt
           $hash = (Get-FileHash dist/Aimbot.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Aimbot.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
@@ -139,6 +141,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.1.7-build.${{ github.run_id }}.${{ github.run_attempt }}"
-          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.1.7 Windows build" --notes "Standalone Windows x64. Configurable centered image analysis (640x480 default; both dimensions zero restores full frame). Auto updater retained. Regression and packaged self-test passed. Live detection accuracy and real update transition are not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
+          $tag = "v0.1.8-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.1.8 Windows build" --notes "Standalone Windows x64. Calibrated game-image samples, own-window exclusion, explicit authorization control, and non-destructive template migration. Auto updater retained. Regression and packaged self-test passed. Interactive FiveM operation not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
