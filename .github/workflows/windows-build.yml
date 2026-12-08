@@ -2,7 +2,7 @@ name: Windows EXE Build
 on:
   push:
     branches: [main]
-    paths: [Aimbot-source.zip]
+    paths: [Aimbot-source.zip, .github/workflows/windows-build.yml]
   workflow_dispatch:
 permissions:
   contents: write
@@ -24,6 +24,23 @@ jobs:
         run: |
           if (!(Test-Path Aimbot-source.zip)) { throw "Upload Aimbot-source.zip to the repository root first." }
           Expand-Archive Aimbot-source.zip -DestinationPath source
+      - name: Apply deterministic Windows test synchronization
+        working-directory: source/FiveM-Tire-Detection-Pro
+        shell: pwsh
+        run: |
+          @'
+          from pathlib import Path
+          p = Path("tests/test_core.py")
+          text = p.read_text(encoding="utf-8")
+          old = "while not clicks and time.monotonic()<until: time.sleep(.02)\n        assert clicks==[2,4];time.sleep(.05);assert clicks==[2,4]"
+          new = "while len(clicks)<2 and time.monotonic()<until: time.sleep(.02)\n        assert clicks==[2,4];time.sleep(.05);assert clicks==[2,4]"
+          if text.count(old) == 1:
+              p.write_text(text.replace(old, new), encoding="utf-8")
+          elif text.count(new) != 1:
+              raise RuntimeError("Unexpected test version; refusing to patch")
+          print("Test synchronization updated; original assertions retained.")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test
         working-directory: source/FiveM-Tire-Detection-Pro
         shell: pwsh
@@ -34,6 +51,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          1..5 | ForEach-Object {
+            python -m pytest -q tests/test_core.py::test_engine_recovers_after_recheck_failure
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Package standalone Windows executable
         working-directory: source/FiveM-Tire-Detection-Pro
         shell: pwsh
