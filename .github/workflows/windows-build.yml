@@ -24,7 +24,7 @@ jobs:
         run: |
           if (!(Test-Path Aimbot-source.zip)) { throw "Upload Aimbot-source.zip to the repository root first." }
           Expand-Archive Aimbot-source.zip -DestinationPath source
-      - name: Apply deterministic Windows test synchronization
+      - name: Apply Windows compatibility fixes
         working-directory: source/FiveM-Tire-Detection-Pro
         shell: pwsh
         run: |
@@ -39,6 +39,43 @@ jobs:
           elif text.count(new) != 1:
               raise RuntimeError("Unexpected test version; refusing to patch")
           print("Test synchronization updated; original assertions retained.")
+          p = Path("core/template_manager.py")
+          text = p.read_text(encoding="utf-8")
+          start = text.index("        entries=[]")
+          end = text.index("                if digest in seen:", start)
+          text = text[:start] + """        entries=[]
+                  for p in paths:
+                      try:
+                          data=p.read_bytes()
+                          entries.append((p,data,hashlib.sha256(data).hexdigest(),None))
+                      except OSError as exc:
+                          entries.append((p,None,None,str(exc)))
+                  signature=tuple((p.name,digest,error) for p,_,digest,error in entries)
+                  if signature==self.signature: return self.templates
+                  seen=set(); result=[]; errors={}; new={}
+                  for p,b,digest,error in entries:
+                      try:
+                          if error is not None: raise OSError(error)
+          """ + text[end:]
+          p.write_text(text, encoding="utf-8")
+          p = Path("tests/test_core.py")
+          text = p.read_text(encoding="utf-8")
+          text += """
+          
+          def test_reload_same_size_and_timestamp(tmp_path,sample):
+              import os
+              p=tmp_path/'a.png'; write(p,sample)
+              manager=TemplateManager(tmp_path); before=manager.reload()[0]; stat=p.stat()
+              write(p,255-sample)
+              assert p.stat().st_size==stat.st_size
+              os.utime(p,ns=(stat.st_atime_ns,stat.st_mtime_ns))
+              after=manager.reload()
+              assert after[0].digest!=before.digest
+              assert np.array_equal(after[0].image,255-sample)
+              assert manager.reload() is after
+          """
+          p.write_text(text, encoding="utf-8")
+          print("Content-based template cache validation installed.")
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test
@@ -52,7 +89,7 @@ jobs:
           python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           1..5 | ForEach-Object {
-            python -m pytest -q tests/test_core.py::test_engine_recovers_after_recheck_failure
+            python -m pytest -q tests/test_core.py::test_engine_recovers_after_recheck_failure tests/test_core.py::test_reload_same_size_and_timestamp
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
       - name: Package standalone Windows executable
