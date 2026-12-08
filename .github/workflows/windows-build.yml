@@ -2,7 +2,7 @@ name: Windows EXE Build
 on:
   push:
     branches: [main]
-    paths: [Aimbot-source.zip, .github/workflows/windows-build.yml]
+    paths: [Aimbot-source.zip, .github/workflows/windows-build.yml, tools/upgrade_v015.py]
   workflow_dispatch:
 permissions:
   contents: write
@@ -78,6 +78,11 @@ jobs:
           print("Content-based template cache validation installed.")
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Apply V0.1.5 diagnostic upgrade
+        shell: pwsh
+        run: |
+          python tools/upgrade_v015.py source/FiveM-Tire-Detection-Pro
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test
         working-directory: source/FiveM-Tire-Detection-Pro
         shell: pwsh
@@ -123,6 +128,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.1.4-build.${{ github.run_id }}.${{ github.run_attempt }}"
-          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.1.4 Windows build" --notes "Standalone Windows x64. Regression and packaged self-test passed. Live FiveM behavior is not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
+          $tag = "v0.1.5-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.1.5 Windows build" --notes "Standalone Windows x64. Regression and packaged self-test passed. Live FiveM behavior is not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
