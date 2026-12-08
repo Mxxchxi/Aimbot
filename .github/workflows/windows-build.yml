@@ -86,8 +86,13 @@ jobs:
       - name: Apply V0.1.6 desktop auto updater
         shell: pwsh
         run: |
-          $tag = "v0.1.6-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          $tag = "v0.1.7-build.${{ github.run_id }}.${{ github.run_attempt }}"
           python tools/upgrade_v016.py source/FiveM-Tire-Detection-Pro $tag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Apply V0.1.7 bounded image analysis
+        shell: pwsh
+        run: |
+          python tools/upgrade_v017.py source/FiveM-Tire-Detection-Pro
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install and test
         working-directory: source/FiveM-Tire-Detection-Pro
@@ -134,6 +139,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.1.6-build.${{ github.run_id }}.${{ github.run_attempt }}"
-          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.1.6 Windows build" --notes "Standalone Windows x64. Includes GitHub Releases startup updater with SHA-256 and rollback. Regression and packaged self-test passed. Live FiveM behavior and real update transition are not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
+          $tag = "v0.1.7-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.1.7 Windows build" --notes "Standalone Windows x64. Configurable centered image analysis (640x480 default; both dimensions zero restores full frame). Auto updater retained. Regression and packaged self-test passed. Live detection accuracy and real update transition are not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
