@@ -86,7 +86,7 @@ jobs:
       - name: Apply V0.1.6 desktop auto updater
         shell: pwsh
         run: |
-          $tag = "v0.1.9-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          $tag = "v0.2.0-build.${{ github.run_id }}.${{ github.run_attempt }}"
           python tools/upgrade_v016.py source/FiveM-Tire-Detection-Pro $tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Apply V0.1.7 bounded image analysis
@@ -121,6 +121,58 @@ jobs:
           assert s.count(needle)==1
           s=s.replace(needle,needle+"\n        from offline_workbench import self_test\n        rows = list(rows)\n        rows.append(('Offline Workbench', 'PASS' if self_test() else 'FAIL', 'COCO validation and evaluation'))")
           p.write_text(s,encoding="utf-8")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          from pathlib import Path
+          import json
+          def edit(path, pairs):
+              p=Path(path)
+              s=p.read_text(encoding='utf-8')
+              for old,new in pairs:
+                  if s.count(old)!=1: raise RuntimeError(f'Unexpected {path}: {old!r}')
+                  s=s.replace(old,new)
+              p.write_text(s,encoding='utf-8')
+          edit('ui/main_window.py',[
+              ('from utils.hotkey_manager import Hotkeys\n',''),
+              ("; self.hotkeys=Hotkeys(self.c['hotkeys']); self.warn_hotkeys()",''),
+              ("    def warn_hotkeys(self):\n        if self.hotkeys.errors: self.hint.set('Hotkey conflicts: '+', '.join(self.hotkeys.errors)+'; UI buttons remain available.')\n",''),
+              ("'method','hotkeys','auto_reload'","'method','auto_reload'"),
+              (' Hotkeys: seven distinct F1–F12.',''),
+              ("                elif k=='hotkeys': x=[a.strip().upper() for a in x.split(',')]\n",''),
+              ("; self.hotkeys.close(); self.hotkeys=Hotkeys(c['hotkeys']); self.warn_hotkeys()",''),
+              (' F12 stops by default.',' Use the Stop button to stop.'),
+              ('        for i in self.hotkeys.poll(): [self.toggle,self.toggle_preview,self.select_roi,self.capture_template,self.toggle_debug,self.manual_reload,self.emergency][i-1]()\n',''),
+              ('; self.hotkeys.close(); self.wait_close()','; self.wait_close()'),
+              ('FiveM Tire Detection Pro | 0.19','FiveM Tire Detection Pro | 0.20')
+          ])
+          edit('utils/config_manager.py',[
+              (", hotkeys=['F6','F7','F8','F9','F10','F11','F12']",''),
+              ("    h=c['hotkeys']\n    if not isinstance(h,list) or len(h)!=7 or any(x not in [f'F{i}' for i in range(1,13)] for x in h) or len(set(h))!=7: raise ValueError('Hotkeys must be seven distinct F1-F12 keys')","    c.pop('hotkeys',None)")
+          ])
+          p=Path('configs/default.json')
+          c=json.loads(p.read_text(encoding='utf-8')); c.pop('hotkeys',None)
+          p.write_text(json.dumps(c,indent=2)+'\n',encoding='utf-8')
+          edit('tests/test_core.py',[(",{'hotkeys':['F1']*7}",'')])
+          edit('utils/diagnostics.py',[("'Global hotkeys',",'')])
+          Path('utils/hotkey_manager.py').unlink()
+          Path('tests/test_v020.py').write_text("""import ast
+          from pathlib import Path
+          from utils.config_manager import validate,load,save
+          def test_legacy_hotkeys_removed(tmp_path):
+              p=tmp_path/'settings.json'
+              p.write_text('{"hotkeys":["F1","F12"],"confidence":0.7}')
+              c=load(p)
+              assert 'hotkeys' not in c and c['confidence']==0.7
+              save(p,c)
+              assert 'hotkeys' not in p.read_text()
+          def test_no_global_hotkey_registration():
+              source=Path('ui/main_window.py').read_text(encoding='utf-8')
+              ast.parse(source)
+              assert 'self.hotkeys' not in source and 'hotkey_manager' not in source
+              assert not Path('utils/hotkey_manager.py').exists()
+          """,encoding='utf-8')
+          print('V0.20 hotkey removal patch applied')
           '@ | python -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "from offline_workbench import self_test; assert self_test(); print('Offline Workbench PASS')"
@@ -163,6 +215,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.1.9-build.${{ github.run_id }}.${{ github.run_attempt }}"
-          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.19 Windows build" --notes "Standalone Windows x64. V0.19 adds an offline COCO workbench for annotation editing, validation, evaluation and video preprocessing benchmarks. Legacy-compatible v0.1.9 release tag. Existing settings retained; game input logic unchanged. Interactive Windows GUI and update transition not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
+          $tag = "v0.2.0-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.20 Windows build" --notes "V0.20 removes global F1-F12 hotkeys and their settings, strips legacy hotkey configuration when saving, retains offline workbench and existing GUI controls. Legacy-compatible v0.2.0 release tag. Regression and packaged self-test required. Interactive GUI not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
