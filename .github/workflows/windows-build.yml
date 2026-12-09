@@ -1,7 +1,7 @@
 name: Windows EXE Build
 on:
   push:
-    branches: [main]
+    branches: [main, offline-v021]
     paths: [Aimbot-source.zip, .github/workflows/windows-build.yml, 'tools/**', offline_workbench.py]
   workflow_dispatch:
 permissions:
@@ -86,7 +86,7 @@ jobs:
       - name: Apply V0.1.6 desktop auto updater
         shell: pwsh
         run: |
-          $tag = "v0.2.0-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          $tag = "v0.2.1-build.${{ github.run_id }}.${{ github.run_attempt }}"
           python tools/upgrade_v016.py source/FiveM-Tire-Detection-Pro $tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Apply V0.1.7 bounded image analysis
@@ -105,6 +105,7 @@ jobs:
           python ../../tools/upgrade_v018.py .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Copy-Item ../../offline_workbench.py offline_workbench.py
+          Copy-Item ../../tools/test_offline_workbench.py tests/test_offline_workbench.py
           @'
           from pathlib import Path
           p=Path("ui/main_window.py")
@@ -144,7 +145,7 @@ jobs:
               (' F12 stops by default.',' Use the Stop button to stop.'),
               ('        for i in self.hotkeys.poll(): [self.toggle,self.toggle_preview,self.select_roi,self.capture_template,self.toggle_debug,self.manual_reload,self.emergency][i-1]()\n',''),
               ('; self.hotkeys.close(); self.wait_close()','; self.wait_close()'),
-              ('FiveM Tire Detection Pro | 0.19','FiveM Tire Detection Pro | 0.20')
+              ('FiveM Tire Detection Pro | 0.19','FiveM Tire Detection Pro | V0.21')
           ])
           edit('utils/config_manager.py',[
               (", hotkeys=['F6','F7','F8','F9','F10','F11','F12']",''),
@@ -211,10 +212,11 @@ jobs:
           path: source/FiveM-Tire-Detection-Pro/dist/*
           if-no-files-found: error
       - name: Publish verified release
+        if: github.ref == 'refs/heads/main'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.2.0-build.${{ github.run_id }}.${{ github.run_attempt }}"
-          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.20 Windows build" --notes "V0.20 removes global F1-F12 hotkeys and their settings, strips legacy hotkey configuration when saving, retains offline workbench and existing GUI controls. Legacy-compatible v0.2.0 release tag. Regression and packaged self-test required. Interactive GUI not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
+          $tag = "v0.2.1-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.21 Windows build" --notes "Offline 320×320 video benchmark with background processing, preview, and diagnostics." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

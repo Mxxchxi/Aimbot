@@ -6,6 +6,15 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk
 import cv2
 import statistics
+import logging
+import queue
+import threading
+
+import numpy as np
+import psutil
+
+VERSION = "V0.21"
+LOG = logging.getLogger("tire.offline")
 
 def load(path):
     return json.loads(Path(path).read_text(encoding='utf-8-sig'))
@@ -65,23 +74,99 @@ def evaluate(d,p,threshold=.5,confidence=.25):
     total=[sum(c[i] for c in counts.values()) for i in range(4)]+[[v for c in counts.values() for v in c[4]]]
     return dict(partial_annotations=partial,overall=metrics(total),per_class={cats[k]:metrics(c) for k,c in counts.items()},iou_threshold=threshold,confidence=confidence)
 
-def benchmark(path):
-    cap=cv2.VideoCapture(str(path)); result={str(n):[] for n in (160,240,320,480,0)}
+def center_roi(width, height):
+    if width <= 0 or height <= 0:
+        raise ValueError("Invalid source dimensions")
+    crop_width, crop_height = min(320, width), min(320, height)
+    return ((width - crop_width) // 2, (height - crop_height) // 2,
+            crop_width, crop_height)
+
+
+def source_point(roi, x, y):
+    left, top, width, height = roi
+    if not (0 <= x < width and 0 <= y < height):
+        raise ValueError("Point outside ROI")
+    return left + x, top + y
+
+
+def benchmark(path, stop=None, preview=None, *, frame_limit=None):
+    process = psutil.Process()
+    process.cpu_percent()
+    peak_rss = process.memory_info().rss
+    cap = cv2.VideoCapture(str(path))
+    decoded = processed = preview_frames = 0
+    decode_seconds = processing_seconds = 0.0
+    mean_ms = 0.0
+    latency_sample = []
+    rss = peak_rss
+    source = region = buffers = None
+    started = time.perf_counter()
+    preview_at = started
+    sample_at = started
     try:
-        for _ in range(30):
-            ok,f=cap.read()
-            if not ok: break
-            h,w=f.shape[:2]
-            for n in (160,240,320,480,0):
-                t=time.perf_counter()
-                a,b=min(n,w),min(n,h)
-                crop=f if n==0 else f[(h-b)//2:(h-b)//2+b,(w-a)//2:(w-a)//2+a]
-                gray=cv2.cvtColor(crop,cv2.COLOR_BGR2GRAY)
-                cv2.Canny(cv2.GaussianBlur(gray,(3,3),0),50,150)
-                result[str(n)].append((time.perf_counter()-t)*1000)
-    finally: cap.release()
-    if not result['0']: raise ValueError('No readable video frames')
-    return dict(frames=len(result['0']),scope='Offline preprocessing only; no inference',median_ms={k:statistics.median(v) for k,v in result.items()})
+        if not cap.isOpened():
+            raise ValueError("Cannot open recorded video")
+        while (stop is None or not stop.is_set()) and (frame_limit is None or processed < frame_limit):
+            before = time.perf_counter()
+            ok, frame = cap.read()
+            captured = time.perf_counter()
+            if not ok:
+                break
+            decoded += 1
+            decode_seconds += captured - before
+            height, width = frame.shape[:2]
+            if source != (width, height):
+                source = (width, height)
+                region = center_roi(width, height)
+                left, top, crop_width, crop_height = region
+                buffers = [np.empty((crop_height, crop_width), dtype=np.uint8) for _ in range(3)]
+                LOG.info("Application Version=%s Source Resolution=%s ROI Resolution=%s origin=%s",
+                         VERSION, source, region[2:], region[:2])
+            gray, blurred, edges = buffers
+            roi = frame[top:top + crop_height, left:left + crop_width]
+            cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY, dst=gray)
+            cv2.GaussianBlur(gray, (3, 3), 0, dst=blurred)
+            cv2.Canny(blurred, 50, 150, edges=edges)
+            finished = time.perf_counter()
+            duration = finished - captured
+            processing_seconds += duration
+            processed += 1
+            elapsed_ms = duration * 1000
+            mean_ms += (elapsed_ms - mean_ms) / processed
+            latency_sample.append(elapsed_ms)
+            if len(latency_sample) > 4096:
+                del latency_sample[:2048]
+            if preview is not None and finished >= preview_at:
+                preview(edges.copy(), source, region)
+                preview_frames += 1
+                preview_at = finished + 1 / 15
+            if finished >= sample_at:
+                rss = process.memory_info().rss
+                peak_rss = max(peak_rss, rss)
+                sample_at = finished + 1
+    finally:
+        cap.release()
+    stopped = stop is not None and stop.is_set()
+    if not processed and not stopped:
+        raise ValueError("No readable video frames")
+    elapsed = time.perf_counter() - started
+    rss = process.memory_info().rss
+    latency_sample.sort()
+    report = dict(application_version=VERSION, source_resolution=source,
+                  roi_resolution=region[2:] if region else None, frames=processed,
+                  scope="Offline preprocessing only", stopped=stopped,
+                  capture_fps=decoded / decode_seconds if decode_seconds else 0,
+                  processing_fps=processed / processing_seconds if processing_seconds else 0,
+                  average_latency_ms=mean_ms,
+                  p95_latency_ms=latency_sample[math.ceil(.95 * len(latency_sample)) - 1] if latency_sample else None,
+                  p95_sample_frames=len(latency_sample),
+                  wall_time_seconds=elapsed, throughput_fps=processed / elapsed,
+                  preview_generated_fps=preview_frames / elapsed,
+                  cpu_usage_percent=process.cpu_percent(), gpu_usage_percent=None,
+                  ram_usage_mb=rss / 2**20, sampled_peak_ram_mb=max(peak_rss, rss) / 2**20)
+    LOG.info("Offline benchmark: %s", json.dumps(report))
+    return report
+
 
 class Workbench:
     def __init__(self,parent):
@@ -89,6 +174,12 @@ class Workbench:
         bar=ttk.Frame(parent); bar.pack(fill='x')
         for label,fn in [('Open COCO',self.open),('Save as',self.save),('Undo',self.back),('Validate',self.check),('Evaluate JSON',self.eval),('Video benchmark',self.bench)]:
             ttk.Button(bar,text=label,command=lambda f=fn:self.guard(f)).pack(side='left',padx=2)
+        ttk.Button(bar, text='Stop benchmark', command=self.stop_benchmark).pack(side='left', padx=2)
+        self.benchmark_stop = None
+        self.benchmark_preview = None
+        self.rendered_previews = 0
+        self.preview_window = None
+        parent.bind('<Destroy>', lambda event: self.stop_benchmark() if event.widget is parent else None)
         nav=ttk.Frame(parent); nav.pack(fill='x')
         ttk.Button(nav,text='Previous',command=lambda:self.guard(lambda:self.move(-1))).pack(side='left')
         ttk.Button(nav,text='Next',command=lambda:self.guard(lambda:self.move(1))).pack(side='left')
@@ -204,8 +295,81 @@ class Workbench:
         p=filedialog.askopenfilename(title='Prediction JSON',filetypes=[('JSON','*.json')])
         if p:self.show(evaluate(self.d,load(p)))
     def bench(self):
-        p=filedialog.askopenfilename(title='Recorded video')
-        if p:self.show(benchmark(p))
+        if self.benchmark_stop is not None:
+            return
+        p = filedialog.askopenfilename(title='Recorded video')
+        if not p:
+            return
+        stop = self.benchmark_stop = threading.Event()
+        results = queue.SimpleQueue()
+        previews = queue.Queue(maxsize=1)
+        self.rendered_previews = 0
+        self.benchmark_started = time.perf_counter()
+        if self.preview_window is not None:
+            self.preview_window.destroy()
+        self.preview_window = tk.Toplevel(self.win)
+        self.preview_window.title('Offline video preview')
+        self.preview_window.protocol('WM_DELETE_WINDOW', self.close_preview)
+        self.preview_label = ttk.Label(self.preview_window)
+        self.preview_label.pack()
+        self.preview_caption = ttk.Label(self.preview_window, text='Reading video')
+        self.preview_caption.pack()
+
+        def publish(edges, source, roi):
+            try:
+                previews.put_nowait((edges, source, roi))
+            except queue.Full:
+                pass
+
+        def run():
+            try:
+                results.put((benchmark(p, stop, publish), None))
+            except Exception as error:
+                LOG.exception("Offline benchmark failed (%s)", VERSION)
+                results.put((None, str(error)))
+
+        threading.Thread(target=run, name='offline-video-benchmark', daemon=True).start()
+        self.win.after(25, self.poll_benchmark, results, previews)
+
+    def stop_benchmark(self):
+        if self.benchmark_stop is not None:
+            self.benchmark_stop.set()
+
+    def close_preview(self):
+        self.stop_benchmark()
+        self.preview_window.destroy()
+        self.preview_window = None
+        self.benchmark_preview = None
+
+    def poll_benchmark(self, results, previews):
+        try:
+            edges, (width, height), (_, _, roi_width, roi_height) = previews.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            if self.preview_window is not None:
+                self.render_preview(edges, width, height, roi_width, roi_height)
+        try:
+            report, error = results.get_nowait()
+        except queue.Empty:
+            self.win.after(25, self.poll_benchmark, results, previews)
+            return
+        self.benchmark_stop = None
+        if error is not None:
+            if self.preview_window is not None:
+                self.close_preview()
+            messagebox.showerror('Offline benchmark', error, parent=self.win.winfo_toplevel())
+            return
+        report['preview_fps'] = self.rendered_previews / (time.perf_counter() - self.benchmark_started)
+        LOG.info("Offline preview FPS=%s", report['preview_fps'])
+        self.show(report)
+
+    def render_preview(self, edges, width, height, roi_width, roi_height):
+        self.benchmark_preview = ImageTk.PhotoImage(Image.fromarray(edges), master=self.preview_window)
+        self.preview_label.configure(image=self.benchmark_preview)
+        self.preview_caption.configure(text=f'Source {width}×{height} | ROI {roi_width}×{roi_height}')
+        self.rendered_previews += 1
+
 
 def attach(app):
     tab=ttk.Frame(app.tabs,padding=8)
@@ -213,6 +377,10 @@ def attach(app):
     Workbench(tab)
 
 def self_test():
+    roi = center_roi(1920, 1080)
+    assert roi == (800, 380, 320, 320)
+    assert source_point(roi, 319, 319) == (1119, 699)
+    assert center_roi(123, 101) == (0, 0, 123, 101)
     d=dict(images=[dict(id=1,width=100,height=100,annotation_status='complete')],categories=[dict(id=1,name='object')],annotations=[dict(id=1,image_id=1,category_id=1,bbox=[10,10,20,20],area=400,iscrowd=0)])
     assert not validate(d)['errors']
     p=[dict(image_id=1,category_id=1,bbox=[10,10,20,20],score=.9)]
