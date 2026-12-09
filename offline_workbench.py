@@ -6,6 +6,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from PIL import Image, ImageTk
 import cv2
 import statistics
+import ctypes
 import logging
 import queue
 import threading
@@ -89,11 +90,35 @@ def source_point(roi, x, y):
     return left + x, top + y
 
 
+class NvidiaUsage(ctypes.Structure):
+    _fields_ = [("gpu", ctypes.c_uint), ("memory", ctypes.c_uint)]
+
+
+def gpu_sampler():
+    if os.name != "nt":
+        return None
+    system_dir = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32"
+    try:
+        nvml = ctypes.CDLL(str(system_dir / "nvml.dll"))
+        if nvml.nvmlInit_v2() != 0:
+            return None
+        device = ctypes.c_void_p()
+        if nvml.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(device)) != 0:
+            nvml.nvmlShutdown()
+            return None
+        return nvml, device
+    except (OSError, AttributeError):
+        return None
+
+
 def benchmark(path, stop=None, preview=None, *, frame_limit=None):
     process = psutil.Process()
     process.cpu_percent()
     peak_rss = process.memory_info().rss
     cap = cv2.VideoCapture(str(path))
+    gpu = gpu_sampler()
+    gpu_samples = 0
+    gpu_total = 0
     decoded = processed = preview_frames = 0
     decode_seconds = processing_seconds = 0.0
     mean_ms = 0.0
@@ -143,9 +168,17 @@ def benchmark(path, stop=None, preview=None, *, frame_limit=None):
             if finished >= sample_at:
                 rss = process.memory_info().rss
                 peak_rss = max(peak_rss, rss)
+                if gpu is not None:
+                    nvml, device = gpu
+                    usage = NvidiaUsage()
+                    if nvml.nvmlDeviceGetUtilizationRates(device, ctypes.byref(usage)) == 0:
+                        gpu_total += usage.gpu
+                        gpu_samples += 1
                 sample_at = finished + 1
     finally:
         cap.release()
+        if gpu is not None:
+            gpu[0].nvmlShutdown()
     stopped = stop is not None and stop.is_set()
     if not processed and not stopped:
         raise ValueError("No readable video frames")
@@ -153,7 +186,9 @@ def benchmark(path, stop=None, preview=None, *, frame_limit=None):
     rss = process.memory_info().rss
     latency_sample.sort()
     report = dict(application_version=VERSION, source_resolution=source,
-                  roi_resolution=region[2:] if region else None, frames=processed,
+                  roi_resolution=region[2:] if region else None,
+                  roi_origin=source_point(region, 0, 0) if region else None,
+                  frames=processed,
                   scope="Offline preprocessing only", stopped=stopped,
                   capture_fps=decoded / decode_seconds if decode_seconds else 0,
                   processing_fps=processed / processing_seconds if processing_seconds else 0,
@@ -162,7 +197,10 @@ def benchmark(path, stop=None, preview=None, *, frame_limit=None):
                   p95_sample_frames=len(latency_sample),
                   wall_time_seconds=elapsed, throughput_fps=processed / elapsed,
                   preview_generated_fps=preview_frames / elapsed,
-                  cpu_usage_percent=process.cpu_percent(), gpu_usage_percent=None,
+                  cpu_usage_percent=process.cpu_percent(),
+                  gpu_usage_percent=gpu_total / gpu_samples if gpu_samples else None,
+                  gpu_scope="NVIDIA device 0 utilization" if gpu_samples else "Unavailable",
+                  gpu_samples=gpu_samples,
                   ram_usage_mb=rss / 2**20, sampled_peak_ram_mb=max(peak_rss, rss) / 2**20)
     LOG.info("Offline benchmark: %s", json.dumps(report))
     return report

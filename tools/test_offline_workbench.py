@@ -67,3 +67,42 @@ def test_stop_and_restart(video):
 def test_invalid_video(tmp_path):
     with pytest.raises(ValueError, match="Cannot open"):
         benchmark(tmp_path / "missing.avi")
+
+
+def test_gui_keeps_processing_events_and_stops(video, monkeypatch):
+    import time
+    import tkinter as tk
+
+    import offline_workbench
+
+    try:
+        root = tk.Tk()
+    except tk.TclError as error:
+        pytest.skip(f"Tk display unavailable: {error}")
+    root.withdraw()
+    try:
+        workbench = offline_workbench.Workbench(root)
+        monkeypatch.setattr(offline_workbench.filedialog, "askopenfilename", lambda **_: video)
+        worker_started = threading.Event()
+        original_benchmark = offline_workbench.benchmark
+
+        def wait_in_worker(path, stop, preview):
+            worker_started.set()
+            assert stop.wait(timeout=3)
+            return original_benchmark(path, stop, preview)
+
+        monkeypatch.setattr(offline_workbench, "benchmark", wait_in_worker)
+        workbench.bench()
+        first = workbench.benchmark_stop
+        workbench.bench()
+        assert workbench.benchmark_stop is first
+        assert worker_started.wait(timeout=3)
+        root.after(0, workbench.stop_benchmark)
+        deadline = time.monotonic() + 3
+        while workbench.benchmark_stop is not None and time.monotonic() < deadline:
+            root.update()
+            time.sleep(.01)
+        assert workbench.benchmark_stop is None
+        assert '"stopped": true' in workbench.output.get("1.0", "end")
+    finally:
+        root.destroy()
