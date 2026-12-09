@@ -86,7 +86,7 @@ jobs:
       - name: Apply V0.1.6 desktop auto updater
         shell: pwsh
         run: |
-          $tag = "v0.2.1-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          $tag = "v0.2.2-build.${{ github.run_id }}.${{ github.run_attempt }}"
           python tools/upgrade_v016.py source/FiveM-Tire-Detection-Pro $tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Apply V0.1.7 bounded image analysis
@@ -145,7 +145,7 @@ jobs:
               (' F12 stops by default.',' Use the Stop button to stop.'),
               ('        for i in self.hotkeys.poll(): [self.toggle,self.toggle_preview,self.select_roi,self.capture_template,self.toggle_debug,self.manual_reload,self.emergency][i-1]()\n',''),
               ('; self.hotkeys.close(); self.wait_close()','; self.wait_close()'),
-              ('FiveM Tire Detection Pro | 0.19','FiveM Tire Detection Pro | V0.21')
+              ('FiveM Tire Detection Pro | 0.19','FiveM Tire Detection Pro | V0.22')
           ])
           edit('utils/config_manager.py',[
               (", hotkeys=['F6','F7','F8','F9','F10','F11','F12']",''),
@@ -175,6 +175,118 @@ jobs:
           """,encoding='utf-8')
           print('V0.20 hotkey removal patch applied')
           '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @'
+          """Apply adjustable live capture to the packaged FiveM source."""
+          import json
+          from pathlib import Path
+          import sys
+          
+          root = Path(sys.argv[1])
+          
+          def edit(path, old, new):
+              target = root / path
+              source = target.read_text(encoding="utf-8")
+              if source.count(old) != 1:
+                  raise RuntimeError(f"Unexpected source in {path}: {old!r}")
+              target.write_text(source.replace(old, new, 1), encoding="utf-8")
+          
+          config = "utils/config_manager.py"
+          edit(config, "preview_fps=30,", "preview_fps=30, capture_size=320,")
+          edit(config, "preview_fps=(1,60),", "preview_fps=(1,60), capture_size=(100,500),")
+          defaults = root / "configs/default.json"
+          data = json.loads(defaults.read_text(encoding="utf-8"))
+          data["capture_size"] = 320
+          defaults.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          
+          window = root / "utils/window_manager.py"
+          with window.open("a", encoding="utf-8") as out:
+              out.write('''
+          
+          def centered_capture(bounds, requested_size):
+              """Return a square in screen coordinates within the game client."""
+              x, y, width, height = bounds
+              side = min(requested_size, width, height)
+              return x + width // 2 - side // 2, y + height // 2 - side // 2, side, side
+          ''')
+          
+          engine = "core/engine.py"
+          edit(engine, "import active_window,region", "import active_window,centered_capture")
+          edit(engine, "        cap=None;", "        detection_config = dict(c, analysis_width=0, analysis_height=0)\n        cap=None;")
+          edit(engine, "region(bounds,c['roi'])", "centered_capture(bounds,c['capture_size'])")
+          edit(engine, "detector.detect(frame,active,c,", "detector.detect(frame,active,detection_config,")
+          edit(engine, "detector.detect(fresh,active,c,", "detector.detect(fresh,active,detection_config,")
+          
+          ui = "ui/main_window.py"
+          edit(ui, "('Set ROI',self.select_roi)", "('Capture size',self.select_roi)")
+          edit(ui, "'window_title','roi','method'", "'window_title','method'")
+          edit(ui, "text=k.replace('_',' ').title()", "text='Live capture size (px)' if k=='capture_size' else k.replace('_',' ').title()")
+          edit(ui, "ROI: x,y,width,height; analysis width/height: centered search, both 0 = full ROI.",
+               "Live capture is a square centered in the FiveM window (100–500 px). Analysis width/height affects offline analysis.")
+          edit(ui, "                elif k=='roi': x=[int(a.strip()) for a in x.split(',')]\n", "")
+          edit(ui, '''        if self.last_frame is None: return messagebox.showinfo('ROI','Capture a frame first, then pause and drag.')
+                  if self.stats.get('state')=='OFFLINE TEST': return messagebox.showinfo('ROI','ROI selection needs a live client frame; settings allow manual entry.')
+                  self.stop(); self.mode='roi'; self.tabs.select(self.dash); self.hint.set('Drag a rectangle on the last live preview. Start again after selection.')
+          ''', '''        if self.engine.thread and self.engine.thread.is_alive():
+                      return messagebox.showinfo('Capture size', 'Stop the engine before changing capture size.')
+                  size = simpledialog.askinteger('Capture size', 'Square side in pixels (100–500)',
+                                                 initialvalue=self.c['capture_size'], minvalue=100, maxvalue=500,
+                                                 parent=self.root)
+                  if size is not None:
+                      self.vars['capture_size'].set(str(size))
+                      self.apply()
+          ''')
+          edit(ui, '''        if self.mode=='roi':
+                      ox,oy=self.c['roi'][:2] if self.c['roi'][2] else (0,0); self.c['roi']=[ox+xa,oy+ya,xb-xa,yb-ya]; self.refresh_vars(); self.apply()
+                  else:
+                      name=f'capture_{time.time_ns()}.png'; ok,buff=cv2.imencode('.png',self.last_frame[ya:yb,xa:xb]);
+                      if ok: (self.base/'tire'/name).write_bytes(buff.tobytes()); self.manual_reload()
+          ''', '''        name=f'capture_{time.time_ns()}.png'; ok,buff=cv2.imencode('.png',self.last_frame[ya:yb,xa:xb]);
+                  if ok: (self.base/'tire'/name).write_bytes(buff.tobytes()); self.manual_reload()
+          ''')
+          
+          tests = "tests/test_core.py"
+          edit(tests, "        def grab(self,box): return frame",
+               "        def grab(self,box):\n            assert box == (15, 0, 100, 100)\n            return frame[:, 15:115]")
+          edit(tests, "            return np.zeros_like(frame) if self.n==2 else frame",
+               "            cropped = frame[:, 15:115]\n            return np.zeros_like(cropped) if self.n==2 else cropped")
+          edit(tests, "'center','roi_excludes_center'", "'center','aim_outside_capture'")
+          edit(tests, "roi=[0,0,40,40] if scenario=='roi_excludes_center' else [0,0,0,0]",
+               "aim_offset_x=55 if scenario=='aim_outside_capture' else 0")
+          edit(tests, "            x,y,w,h=box; return f[y:y+h,x:x+w]",
+               "            assert box == (15, 0, 100, 100)\n            x,y,w,h=box; return f[y:y+h,x:x+w]")
+          (root / "tests/test_center_capture.py").write_text('''import pytest
+          from core.aim_geometry import crosshair
+          from utils.config_manager import load, save, validate
+          from utils.window_manager import centered_capture
+          
+          
+          @pytest.mark.parametrize("side", [100, 101, 320, 500])
+          def test_capture_keeps_crosshair_at_square_center(side):
+              bounds = (-1200, 32, 1921, 1081)
+              box = centered_capture(bounds, side)
+              assert box == (-240 - side // 2, 572 - side // 2, side, side)
+              assert crosshair(bounds, box) == (side // 2, side // 2)
+          
+          
+          def test_small_client_keeps_a_square():
+              assert centered_capture((100, 100, 151, 80), 500) == (135, 100, 80, 80)
+          
+          
+          def test_capture_size_persists_and_legacy_defaults(tmp_path):
+              settings = tmp_path / "settings.json"
+              settings.write_text('{"roi":[0,0,0,0]}', encoding="utf-8")
+              assert load(settings)["capture_size"] == 320
+              save(settings, validate({"capture_size": 500}))
+              assert load(settings)["capture_size"] == 500
+          
+          
+          @pytest.mark.parametrize("value", [99, 501, 100.5, True])
+          def test_invalid_capture_size(value):
+              with pytest.raises(ValueError, match="capture_size"):
+                  validate({"capture_size": value})
+          ''', encoding="utf-8")
+          '@ | python - .
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -c "from offline_workbench import self_test; assert self_test(); print('Offline Workbench PASS')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -217,6 +329,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.2.1-build.${{ github.run_id }}.${{ github.run_attempt }}"
-          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.21 Windows build" --notes "Offline 320×320 video benchmark with background processing, preview, and diagnostics." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
+          $tag = "v0.2.2-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          gh release create $tag --latest --target "${{ github.sha }}" --title "Aimbot V0.22 Windows build" --notes "Adjustable live FiveM capture centered in the game window. Range: 100–500 px square. Default: 320×320." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
