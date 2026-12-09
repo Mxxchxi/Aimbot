@@ -2,7 +2,7 @@ name: Windows EXE Build
 on:
   push:
     branches: [main]
-    paths: [Aimbot-source.zip, .github/workflows/windows-build.yml, 'tools/**']
+    paths: [Aimbot-source.zip, .github/workflows/windows-build.yml, 'tools/**', offline_workbench.py]
   workflow_dispatch:
 permissions:
   contents: write
@@ -86,7 +86,7 @@ jobs:
       - name: Apply V0.1.6 desktop auto updater
         shell: pwsh
         run: |
-          $tag = "v0.1.8-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          $tag = "v0.1.9-build.${{ github.run_id }}.${{ github.run_attempt }}"
           python tools/upgrade_v016.py source/FiveM-Tire-Detection-Pro $tag
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Apply V0.1.7 bounded image analysis
@@ -103,6 +103,27 @@ jobs:
           python -m pip check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python ../../tools/upgrade_v018.py .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item ../../offline_workbench.py offline_workbench.py
+          @'
+          from pathlib import Path
+          p=Path("ui/main_window.py")
+          s=p.read_text(encoding="utf-8")
+          assert s.count("FiveM Tire Detection Pro | 0.1.8")==1
+          s=s.replace("FiveM Tire Detection Pro | 0.1.8","FiveM Tire Detection Pro | 0.19")
+          needle="        self.build_settings(); self.build_templates(); self.build_diag();"
+          assert s.count(needle)==1
+          s=s.replace(needle,"        from offline_workbench import attach\n        attach(self)\n"+needle)
+          p.write_text(s,encoding="utf-8")
+          p=Path("main.py")
+          s=p.read_text(encoding="utf-8")
+          needle="        rows = run(base)"
+          assert s.count(needle)==1
+          s=s.replace(needle,needle+"\n        from offline_workbench import self_test\n        rows = list(rows)\n        rows.append(('Offline Workbench', 'PASS' if self_test() else 'FAIL', 'COCO validation and evaluation'))")
+          p.write_text(s,encoding="utf-8")
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -c "from offline_workbench import self_test; assert self_test(); print('Offline Workbench PASS')"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -q
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -128,6 +149,7 @@ jobs:
           $report = Get-Content smoke/logs/exe-self-test.txt -Raw
           Write-Output $report
           if ($report -notmatch '34 valid, 0 invalid') { throw "Template verification failed" }
+          if ($report -notmatch 'PASS\s+Offline Workbench:') { throw "Offline Workbench self-test missing" }
           Copy-Item smoke/logs/exe-self-test.txt dist/EXE-SELF-TEST.txt
           $hash = (Get-FileHash dist/Aimbot.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Aimbot.exe" | Set-Content dist/SHA256SUMS.txt -Encoding ascii
@@ -141,6 +163,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = "v0.1.8-build.${{ github.run_id }}.${{ github.run_attempt }}"
-          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.1.8 Windows build" --notes "Standalone Windows x64. Calibrated game-image samples, own-window exclusion, explicit authorization control, and non-destructive template migration. Auto updater retained. Regression and packaged self-test passed. Interactive FiveM operation not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
+          $tag = "v0.1.9-build.${{ github.run_id }}.${{ github.run_attempt }}"
+          gh release create $tag --target "${{ github.sha }}" --title "Aimbot V0.19 Windows build" --notes "Standalone Windows x64. V0.19 adds an offline COCO workbench for annotation editing, validation, evaluation and video preprocessing benchmarks. Legacy-compatible v0.1.9 release tag. Existing settings retained; game input logic unchanged. Interactive Windows GUI and update transition not verified." source/FiveM-Tire-Detection-Pro/dist/Aimbot.exe source/FiveM-Tire-Detection-Pro/dist/SHA256SUMS.txt source/FiveM-Tire-Detection-Pro/dist/EXE-SELF-TEST.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
